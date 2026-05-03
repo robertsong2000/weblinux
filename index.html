@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>WebLinux</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <div id="boot" class="boot">
+      <div class="boot-mark">WEBLINUX</div>
+      <div class="boot-line"><span></span></div>
+      <div class="boot-copy">Starting kernel, services, desktop shell...</div>
+    </div>
+
+    <main id="desktop" class="desktop" aria-label="WebLinux desktop">
+      <section class="topbar">
+        <button id="startButton" class="start-button" type="button" aria-label="Open launcher">WL</button>
+        <div class="workspace-pill" aria-label="Workspaces">
+          <button class="workspace-dot active" data-workspace="1" type="button" aria-label="Switch to workspace 1"></button>
+          <button class="workspace-dot" data-workspace="2" type="button" aria-label="Switch to workspace 2"></button>
+          <button class="workspace-dot" data-workspace="3" type="button" aria-label="Switch to workspace 3"></button>
+          <span id="workspaceLabel">workspace 1</span>
+        </div>
+        <div class="status-strip">
+          <button id="wifiButton" class="status-button status-network" type="button" title="Network"><span class="status-icon">⌁</span><span>Online</span></button>
+          <button id="batteryButton" class="status-button status-power" type="button" title="Power"><span class="battery-meter"><span></span></span><span>92%</span></button>
+          <button id="clockButton" class="status-button status-clock" type="button" title="Clock"><span class="status-icon">◷</span><span>--:--</span></button>
+        </div>
+      </section>
+
+      <section id="iconGrid" class="icon-grid" aria-label="Desktop applications"></section>
+      <section id="windowLayer" class="window-layer" aria-label="Open windows"></section>
+
+      <aside id="launcher" class="launcher" aria-label="Application launcher">
+        <div class="launcher-head">
+          <div>
+            <strong>WebLinux</strong>
+            <span>64-bit browser distribution</span>
+          </div>
+          <button id="closeLauncher" class="icon-button" type="button" aria-label="Close launcher">x</button>
+        </div>
+        <input id="launcherSearch" class="launcher-search" type="search" placeholder="Search apps or commands">
+        <div id="launcherApps" class="launcher-apps"></div>
+      </aside>
+
+      <nav id="dock" class="dock" aria-label="Taskbar"></nav>
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    </main>
+
+    <script src="app.js"></script>
+  </body>
+</html>
