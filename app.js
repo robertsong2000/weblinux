@@ -2,6 +2,8 @@
 
 const palette = ["#2459a6", "#1f8a70", "#c94c4c", "#d99225", "#7156a5", "#4f6f52", "#9d4b28", "#2d6f88"];
 const STORAGE_KEY = "weblinux-state-v1";
+const CORE_APP_IDS = ["terminal", "files", "editor", "browser", "calendar", "tasks", "notes", "settings", "monitor", "packages", "code"];
+const ICON_APP_IDS = ["terminal", "files", "editor", "browser", "tasks", "notes", "settings", "monitor", "packages", "code"];
 
 const apps = [
   ["terminal", "Terminal", "System", "TR", "terminal"],
@@ -67,7 +69,7 @@ const apps = [
   category: item[2],
   glyph: item[3],
   type: item[4],
-  icon: `assets/icons/${item[0]}.png`,
+  icon: ICON_APP_IDS.includes(item[0]) ? `assets/icons/${item[0]}.png` : "",
   color: palette[index % palette.length]
 }));
 
@@ -142,7 +144,7 @@ function bindShell() {
   $("#launcherSearch").addEventListener("input", renderLauncher);
   $("#wifiButton").addEventListener("click", () => openApp("browser"));
   $("#batteryButton").addEventListener("click", () => openApp("monitor"));
-  $("#clockButton").addEventListener("click", () => openApp("settings"));
+  $("#clockButton").addEventListener("click", () => openApp("calendar"));
   $$("[data-workspace]").forEach((button) => {
     button.addEventListener("click", () => switchWorkspace(Number(button.dataset.workspace)));
   });
@@ -201,7 +203,8 @@ function renderLauncher() {
 }
 
 function glyphHtml(app) {
-  return `<span class="app-glyph" style="background:${app.color}"><img src="${app.icon}" alt="" onerror="const p=this.parentElement;this.remove();if(p)p.textContent='${app.glyph}'"></span>`;
+  const image = app.icon ? `<img src="${app.icon}" alt="">` : app.glyph;
+  return `<span class="app-glyph" style="background:${app.color}">${image}</span>`;
 }
 
 function toggleLauncher(force) {
@@ -403,6 +406,7 @@ function hydrateApp(app, win) {
     tasks: hydrateTasks,
     notes: hydrateNotes,
     editor: hydrateEditor,
+    browser: hydrateBrowser,
     paint: hydratePaint,
     markdown: hydrateMarkdown,
     game: hydrateGame,
@@ -413,41 +417,95 @@ function hydrateApp(app, win) {
     files: hydrateFiles,
     packages: hydratePackages,
     monitor: hydrateMonitor,
+    code: hydrateCode,
     generic: hydrateGeneric
   };
   (hydrators[app.type] || hydrators.generic)(win, app);
 }
 
 function renderTerminal() {
-  return `<div class="terminal"><div class="terminal-output" data-terminal-output>${state.terminal.lines.join("\n")}</div><label class="terminal-line"><span data-prompt>${promptText()}</span><input data-terminal-input autocomplete="off" autofocus></label></div>`;
+  return `<div class="terminal"><div class="terminal-head"><span class="terminal-light"></span><strong>wlsh</strong><span>${state.terminal.cwd}</span></div><div class="terminal-output" data-terminal-output>${state.terminal.lines.join("\n")}</div><label class="terminal-line"><span data-prompt>${promptText()}</span><input data-terminal-input autocomplete="off" spellcheck="false" autofocus></label></div>`;
 }
 
 function hydrateTerminal(win) {
   const input = $("[data-terminal-input]", win);
   const output = $("[data-terminal-output]", win);
   const prompt = $("[data-prompt]", win);
+  const headPath = $(".terminal-head span:last-child", win);
+  let editorSession = null;
+  let historyIndex = state.terminal.history.length;
   input.focus();
+  output.scrollTop = output.scrollHeight;
   input.addEventListener("keydown", (event) => {
+    if (event.key === "ArrowUp") {
+      event.preventDefault();
+      historyIndex = Math.max(0, historyIndex - 1);
+      input.value = state.terminal.history[historyIndex] || "";
+      return;
+    }
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      historyIndex = Math.min(state.terminal.history.length, historyIndex + 1);
+      input.value = state.terminal.history[historyIndex] || "";
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+      input.value = completeCommand(input.value);
+      return;
+    }
     if (event.key !== "Enter") return;
     const command = input.value.trim();
     input.value = "";
+    if (editorSession) {
+      if (command === ":wq") {
+        writeFile(editorSession.path, editorSession.lines.join("\n"));
+        state.terminal.lines.push(`saved ${editorSession.path}`);
+        editorSession = null;
+      } else if (command === ":q!") {
+        state.terminal.lines.push(`closed ${editorSession.path} without saving`);
+        editorSession = null;
+      } else {
+        editorSession.lines.push(command);
+        state.terminal.lines.push(`${editorSession.lines.length}: ${command}`);
+      }
+      output.textContent = state.terminal.lines.join("\n");
+      prompt.textContent = editorSession ? `vi:${editorSession.path}>` : promptText();
+      output.scrollTop = output.scrollHeight;
+      saveState();
+      return;
+    }
     if (command) state.terminal.history.push(command);
+    historyIndex = state.terminal.history.length;
     state.terminal.lines.push(`${promptText()} ${command}`);
     const response = runCommand(command);
-    if (response) state.terminal.lines.push(response);
+    if (response?.startsWith("__VI__:")) {
+      const path = response.replace("__VI__:", "");
+      editorSession = { path, lines: [] };
+      const existing = readFile(path);
+      state.terminal.lines.push(`-- VI ${path} --`);
+      if (!existing.startsWith("cat:")) state.terminal.lines.push(existing);
+      state.terminal.lines.push("Type lines to append. Use :wq to save, :q! to quit.");
+    } else if (response) {
+      state.terminal.lines.push(response);
+    }
     if (command === "clear") state.terminal.lines = [];
+    if (state.terminal.lines.length > 400) state.terminal.lines = state.terminal.lines.slice(-400);
     output.textContent = state.terminal.lines.join("\n");
-    prompt.textContent = promptText();
+    prompt.textContent = editorSession ? `vi:${editorSession.path}>` : promptText();
+    headPath.textContent = state.terminal.cwd;
     output.scrollTop = output.scrollHeight;
     saveState();
   });
+  win.addEventListener("click", () => input.focus());
 }
 
 function runCommand(command) {
   const [name, ...args] = parseCommand(command);
   if (!name) return "";
+  if (name.startsWith("./")) return runShellScript(name.slice(2));
   const commands = {
-    help: "Commands: help, ls, cd, pwd, cat, touch, write, mkdir, rm, mv, cp, tree, echo, date, whoami, uname, apps, open, ps, df, top, neofetch, clear",
+    help: "Commands: help, ls, cd, pwd, cat, touch, write, mkdir, rm, mv, cp, tree, vi, sh, echo, date, whoami, uname, apps, open, ps, df, top, neofetch, clear",
     ls: () => listPath(args[0] || state.terminal.cwd),
     cd: () => changeDirectory(args[0] || "/home/user"),
     pwd: () => state.terminal.cwd,
@@ -459,6 +517,8 @@ function runCommand(command) {
     mv: () => movePath(args[0], args[1]),
     cp: () => copyPath(args[0], args[1]),
     tree: () => treePath(args[0] || state.terminal.cwd),
+    vi: () => openVi(args[0]),
+    sh: () => runShellScript(args[0]),
     echo: args.join(" "),
     date: new Date().toString(),
     whoami: "user",
@@ -478,12 +538,20 @@ function runCommand(command) {
   return value || `${name}: command not found`;
 }
 
+function completeCommand(value) {
+  const commandNames = ["help", "ls", "cd", "pwd", "cat", "touch", "write", "mkdir", "rm", "mv", "cp", "tree", "vi", "sh", "echo", "date", "whoami", "uname", "apps", "open", "ps", "df", "top", "neofetch", "clear"];
+  const [partial, ...rest] = value.split(/\s+/);
+  if (rest.length) return value;
+  const match = commandNames.find((name) => name.startsWith(partial));
+  return match || value;
+}
+
 function promptText() {
   return `user@weblinux:${state.terminal.cwd === "/home/user" ? "~" : state.terminal.cwd}$`;
 }
 
 function renderFiles() {
-  return `<div class="toolbar"><button data-path="/home/user">Home</button><button data-path="/etc">Etc</button><button data-path="/var">Var</button><button data-up-folder>Up</button><button data-new-file>New File</button><button data-refresh-files>Refresh</button></div><div class="pathbar" data-current-path></div><div data-file-list></div>`;
+  return `<div class="toolbar app-toolbar"><button data-path="/home/user"><span class="ui-icon">⌂</span>Home</button><button data-path="/etc"><span class="ui-icon">⚙</span>Etc</button><button data-path="/var"><span class="ui-icon">◫</span>Var</button><button data-up-folder><span class="ui-icon">↑</span>Up</button><button data-new-file><span class="ui-icon">＋</span>New File</button><button data-refresh-files><span class="ui-icon">↻</span>Refresh</button></div><div class="pathbar" data-current-path></div><div class="file-list" data-file-list></div>`;
 }
 
 function hydrateFiles(win) {
@@ -501,7 +569,7 @@ function hydrateFiles(win) {
     list.innerHTML = Object.keys(node).map((key) => {
       const childPath = joinPath(currentPath, key);
       const isDir = typeof node[key] === "object";
-      return `<button class="file-row file-button" data-open-path="${childPath}" type="button"><strong>${isDir ? "[DIR]" : "[FILE]"} ${key}</strong><p>${isDir ? "Folder" : summarizeFile(node[key])}</p></button>`;
+      return `<button class="file-row file-button" data-open-path="${childPath}" type="button"><span class="row-icon">${isDir ? "▣" : "▤"}</span><span><strong>${key}</strong><p>${isDir ? "Folder" : summarizeFile(node[key])}</p></span><small>${isDir ? "directory" : `${String(node[key]).length} bytes`}</small></button>`;
     }).join("");
     $$("[data-open-path]", list).forEach((button) => {
       button.addEventListener("click", () => {
@@ -610,8 +678,36 @@ function createDirectory(path) {
   return "";
 }
 
+function openVi(path) {
+  if (!path) return "vi: missing file operand";
+  const target = normalizePath(path);
+  const value = getPath(target);
+  if (value && typeof value === "object") return `vi: ${path}: Is a directory`;
+  if (value === undefined) createFile(target, "");
+  return `__VI__:${target}`;
+}
+
+function runShellScript(path) {
+  if (!path) return "sh: missing file operand";
+  const script = readFile(path);
+  if (script.startsWith("cat:")) return script.replace("cat:", "sh:");
+  const lines = script.split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#!"));
+  const output = [`$ sh ${normalizePath(path)}`];
+  const allowed = new Set(["echo", "pwd", "ls", "cat", "touch", "mkdir", "write", "cd", "open", "date", "whoami"]);
+  for (const line of lines) {
+    const [name] = parseCommand(line);
+    if (!allowed.has(name)) {
+      output.push(`${name}: skipped by wlsh sandbox`);
+      continue;
+    }
+    const result = runCommand(line);
+    if (result) output.push(result);
+  }
+  return output.join("\n");
+}
+
 function renderEditor() {
-  return `<div class="toolbar"><button data-save>Save</button><button data-load>Load sample</button><span>plain text</span></div><textarea class="editor-area" data-editor>#!/bin/sh\necho "Hello from WebLinux"</textarea>`;
+  return `<div class="toolbar app-toolbar"><button data-save><span class="ui-icon">◆</span>Save</button><button data-load><span class="ui-icon">⇣</span>Load sample</button><span class="toolbar-chip">plain text</span></div><textarea class="editor-area code-surface" data-editor>#!/bin/sh\necho "Hello from WebLinux"</textarea>`;
 }
 
 function hydrateEditor(win) {
@@ -628,7 +724,42 @@ function hydrateEditor(win) {
 }
 
 function renderBrowser() {
-  return `<div class="toolbar"><input data-url value="https://weblinux.local" aria-label="URL"><button data-go>Go</button></div><div class="browser-frame" data-page><h1>WebLinux Start</h1><p>Local pages, app shortcuts, and simulated browsing are available without leaving the desktop.</p><button class="action" data-open-store>Open App Store</button></div>`;
+  return `<div class="toolbar app-toolbar browser-toolbar"><button data-browser-home><span class="ui-icon">⌂</span></button><button data-browser-back><span class="ui-icon">←</span></button><button data-browser-forward><span class="ui-icon">→</span></button><button data-browser-refresh><span class="ui-icon">↻</span></button><input data-url value="weblinux://home" aria-label="URL"><button data-go><span class="ui-icon">↵</span>Go</button><button data-open-external><span class="ui-icon">↗</span>Open</button></div><div class="browser-frame browser-page" data-page></div>`;
+}
+
+function hydrateBrowser(win) {
+  const input = $("[data-url]", win);
+  const page = $("[data-page]", win);
+  const history = ["weblinux://home"];
+  let index = 0;
+  const visit = (url, push = true) => {
+    const normalized = normalizeBrowserUrl(url);
+    input.value = normalized;
+    page.innerHTML = renderBrowserPage(normalized);
+    if (push) {
+      history.splice(index + 1);
+      history.push(normalized);
+      index = history.length - 1;
+    }
+  };
+  $("[data-go]", win).addEventListener("click", () => visit(input.value));
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") visit(input.value);
+  });
+  $("[data-browser-home]", win).addEventListener("click", () => visit("weblinux://home"));
+  $("[data-browser-refresh]", win).addEventListener("click", () => visit(input.value, false));
+  $("[data-browser-back]", win).addEventListener("click", () => {
+    if (index > 0) visit(history[--index], false);
+  });
+  $("[data-browser-forward]", win).addEventListener("click", () => {
+    if (index < history.length - 1) visit(history[++index], false);
+  });
+  $("[data-open-external]", win).addEventListener("click", () => window.open(normalizeBrowserUrl(input.value), "_blank", "noopener"));
+  page.addEventListener("click", (event) => {
+    const link = event.target.closest("[data-browser-url]");
+    if (link) visit(link.dataset.browserUrl);
+  });
+  visit("weblinux://home", false);
 }
 
 function renderMail() {
@@ -636,18 +767,29 @@ function renderMail() {
 }
 
 function renderCalendar() {
-  const days = Array.from({ length: 30 }, (_, i) => i + 1);
-  return `<div class="toolbar"><button data-toast="Event created">New Event</button><button data-toast="Calendar synced">Sync</button></div><div class="panel-grid">${days.map((day) => `<div class="event"><strong>May ${day}</strong><p>${day % 5 === 0 ? "Release check-in" : day % 3 === 0 ? "Standup" : "Available"}</p></div>`).join("")}</div>`;
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = now.getMonth();
+  const today = now.getDate();
+  const firstDay = new Date(year, month, 1).getDay();
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const blanks = Array.from({ length: firstDay }, () => `<span class="calendar-day muted"></span>`).join("");
+  const days = Array.from({ length: daysInMonth }, (_, i) => {
+    const day = i + 1;
+    const hasEvent = day % 5 === 0 || day === today;
+    return `<button class="calendar-day ${day === today ? "today" : ""}" type="button"><strong>${day}</strong>${hasEvent ? "<span></span>" : ""}</button>`;
+  }).join("");
+  return `<div class="calendar-shell"><div class="calendar-header"><div><span>${now.toLocaleDateString([], { weekday: "long" })}</span><h2>${now.toLocaleDateString([], { month: "long", year: "numeric" })}</h2></div><strong>${now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</strong></div><div class="calendar-weekdays">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((day) => `<span>${day}</span>`).join("")}</div><div class="calendar-grid">${blanks}${days}</div><div class="calendar-agenda"><strong>Today</strong><p>${today % 5 === 0 ? "Release check-in" : "No scheduled events"}</p><button class="action" data-toast="Event created">New Event</button></div></div>`;
 }
 
 function renderTasks() {
-  return `<div class="toolbar"><input data-task-input placeholder="New task"><button data-add-task>Add</button></div><div data-task-list></div>`;
+  return `<div class="toolbar app-toolbar"><input data-task-input placeholder="New task"><select data-task-priority><option>medium</option><option>high</option><option>low</option></select><button data-add-task><span class="ui-icon">＋</span>Add</button></div><div class="task-list" data-task-list></div>`;
 }
 
 function hydrateTasks(win) {
   const list = $("[data-task-list]", win);
   const draw = () => {
-    list.innerHTML = state.tasks.map((task) => `<label class="file-row"><input type="checkbox" ${task.done ? "checked" : ""} data-task="${task.id}"> <strong>[${task.priority}]</strong> ${task.text}</label>`).join("");
+    list.innerHTML = state.tasks.map((task) => `<label class="file-row task-row ${task.done ? "done" : ""}"><input type="checkbox" ${task.done ? "checked" : ""} data-task="${task.id}"><span class="priority ${task.priority}">${task.priority}</span><strong>${task.text}</strong></label>`).join("");
     $$("[data-task]", win).forEach((checkbox) => {
       checkbox.addEventListener("change", () => {
         const task = state.tasks.find((item) => item.id === checkbox.dataset.task);
@@ -658,8 +800,9 @@ function hydrateTasks(win) {
   };
   $("[data-add-task]", win).addEventListener("click", () => {
     const input = $("[data-task-input]", win);
+    const priority = $("[data-task-priority]", win);
     const value = input.value.trim();
-    if (value) state.tasks.push({ id: `task-${Date.now()}`, text: value, done: false, priority: "medium" });
+    if (value) state.tasks.push({ id: `task-${Date.now()}`, text: value, done: false, priority: priority.value });
     input.value = "";
     saveState();
     draw();
@@ -668,7 +811,7 @@ function hydrateTasks(win) {
 }
 
 function renderNotes() {
-  return `<div class="toolbar"><button data-new-note>New Note</button><button data-export-note>Export</button></div><div class="panel-grid" data-note-list></div><textarea class="note-area" data-note-editor placeholder="Select or create a note"></textarea>`;
+  return `<div class="toolbar app-toolbar"><button data-new-note><span class="ui-icon">＋</span>New Note</button><button data-export-note><span class="ui-icon">⇪</span>Export</button></div><div class="notes-layout"><div class="note-list" data-note-list></div><textarea class="note-area" data-note-editor placeholder="Select or create a note"></textarea></div>`;
 }
 
 function hydrateNotes(win) {
@@ -676,7 +819,7 @@ function hydrateNotes(win) {
   const area = $("[data-note-editor]", win);
   let activeNote = state.notes[0];
   const draw = () => {
-    list.innerHTML = state.notes.map((note) => `<button class="file-row file-button" data-note-id="${note.id}" type="button"><strong>${note.pinned ? "★ " : ""}${note.title}</strong><p>${note.body.slice(0, 60)}</p></button>`).join("");
+    list.innerHTML = state.notes.map((note) => `<button class="file-row file-button note-card" data-note-id="${note.id}" type="button"><span class="row-icon">${note.pinned ? "★" : "✎"}</span><span><strong>${note.title}</strong><p>${note.body.slice(0, 72) || "Empty note"}</p></span></button>`).join("");
     $$("[data-note-id]", win).forEach((button) => {
       button.addEventListener("click", () => {
         activeNote = state.notes.find((note) => note.id === button.dataset.noteId);
@@ -731,7 +874,7 @@ function hydrateCalculator(win) {
 }
 
 function renderSettings() {
-  return `<div class="panel-grid"><div class="metric"><strong>Appearance</strong><p>Theme: <select data-theme><option value="fieldwork">fieldwork</option><option value="night">night</option><option value="paper">paper</option></select></p></div><div class="metric"><strong>Boot</strong><p><label><input type="checkbox" data-boot> Show boot screen</label></p></div><div class="metric"><strong>Reset</strong><p><button data-reset-state>Reset local data</button></p></div></div>`;
+  return `<div class="settings-shell"><div class="settings-hero"><span class="settings-hero-icon">⚙</span><div><h2>System Settings</h2><p>Personalize the WebLinux desktop and local runtime.</p></div></div><div class="panel-grid settings-grid"><div class="metric settings-card"><span class="settings-icon">◐</span><strong>Appearance</strong><p>Theme: <select data-theme><option value="fieldwork">fieldwork</option><option value="night">night</option><option value="paper">paper</option></select></p><small>Desktop color, panels, and app surfaces.</small></div><div class="metric settings-card"><span class="settings-icon">◎</span><strong>Boot</strong><p><label><input type="checkbox" data-boot> Show boot screen</label></p><small>Controls startup animation on reload.</small></div><div class="metric settings-card"><span class="settings-icon">⌘</span><strong>Shortcuts</strong><p><kbd>⌘/Ctrl</kbd> + <kbd>K</kbd> launcher</p><small><kbd>⌘/Ctrl</kbd> + arrows switch workspace.</small></div><div class="metric settings-card"><span class="settings-icon">▣</span><strong>Workspace</strong><p>Active: workspace ${state.workspace}</p><small>Windows stay scoped to each workspace.</small></div><div class="metric settings-card"><span class="settings-icon">◉</span><strong>Storage</strong><p>${Object.keys(state.filesystem.home.user).length} home items</p><small>Data is saved locally in this browser.</small></div><div class="metric settings-card danger"><span class="settings-icon">!</span><strong>Reset</strong><p><button data-reset-state>Reset local data</button></p><small>Restores factory files, tasks, notes, and settings.</small></div></div></div>`;
 }
 
 function hydrateSettings(win) {
@@ -791,7 +934,7 @@ function renderProcessList() {
 }
 
 function renderPackages() {
-  return `<div class="toolbar"><button data-install-all>Install selected</button><button data-toast="Package index refreshed">Refresh</button></div><div class="panel-grid">${apps.slice(0, 24).map((app) => `<div class="package"><strong>${app.name}</strong><p>${app.category}</p><button class="action" data-toast="${app.name} installed">Install</button></div>`).join("")}</div>`;
+  return `<div class="toolbar app-toolbar"><button data-install-all><span class="ui-icon">↓</span>Install selected</button><button data-toast="Package index refreshed"><span class="ui-icon">↻</span>Refresh</button></div><div class="panel-grid package-grid">${apps.slice(0, 24).map((app) => `<div class="package package-card">${glyphHtml(app)}<strong>${app.name}</strong><p>${app.category}</p><button class="action" data-toast="${app.name} installed">Install</button></div>`).join("")}</div>`;
 }
 
 function hydratePackages(win) {
@@ -844,23 +987,188 @@ function hydrateMarkdown(win) {
 }
 
 function renderCode() {
-  return `<div class="toolbar"><button data-run-ide>Run</button><button data-test-ide>Test</button><button data-new-project>New Project</button></div><div class="split"><textarea class="editor-area" data-ide-source>function boot() {\n  mount('/home');\n  startDesktop();\n}\n\nboot();</textarea><pre class="browser-frame" data-ide-output>Ready.</pre></div>`;
+  return `<div class="toolbar app-toolbar"><button data-run-ide><span class="ui-icon">▶</span>Run</button><button data-test-ide><span class="ui-icon">✓</span>Test</button><button data-save-ide><span class="ui-icon">◆</span>Save</button><button data-new-file-ide><span class="ui-icon">＋</span>New File</button><button data-new-project><span class="ui-icon">▣</span>New Project</button><input data-new-file-name class="compact-input" placeholder="src/main.js"><span class="toolbar-chip" data-ide-path>No file open</span></div><div class="ide-shell"><aside class="ide-sidebar"><div class="ide-side-title">Projects</div><div data-ide-tree></div></aside><section class="ide-main"><div class="ide-tabs"><span data-ide-tab>Welcome</span><span data-ide-mode>plain text</span></div><div class="code-editor"><pre class="code-highlight" data-ide-highlight aria-hidden="true"></pre><textarea class="editor-area code-surface" data-ide-source spellcheck="false">// Create or select a project file from the sidebar.</textarea></div><pre class="browser-frame ide-output" data-ide-output>Ready.</pre></section></div>`;
 }
 
 function hydrateCode(win) {
+  const tree = $("[data-ide-tree]", win);
+  const source = $("[data-ide-source]", win);
+  const highlight = $("[data-ide-highlight]", win);
+  const output = $("[data-ide-output]", win);
+  const pathLabel = $("[data-ide-path]", win);
+  const tab = $("[data-ide-tab]", win);
+  const mode = $("[data-ide-mode]", win);
+  const newFileName = $("[data-new-file-name]", win);
+  let currentPath = "";
+  let dirty = false;
+  let currentMode = "plain text";
+  const updateHighlight = () => {
+    highlight.innerHTML = highlightCode(source.value, currentMode);
+    highlight.scrollTop = source.scrollTop;
+    highlight.scrollLeft = source.scrollLeft;
+  };
+  const ensureProjects = () => {
+    if (!getPath("/home/user/Projects")) createDirectory("/home/user/Projects");
+  };
+  const drawTree = () => {
+    ensureProjects();
+    const root = getPath("/home/user/Projects") || {};
+    tree.innerHTML = renderIdeTree(root, "/home/user/Projects");
+    $$("[data-ide-file]", tree).forEach((button) => {
+      button.addEventListener("click", () => openIdeFile(button.dataset.ideFile));
+    });
+  };
+  const openIdeFile = (path) => {
+    const value = getPath(path);
+    if (typeof value !== "string") return;
+    currentPath = path;
+    dirty = false;
+    source.value = value;
+    currentMode = detectMode(path);
+    pathLabel.textContent = path;
+    tab.textContent = path.split("/").pop();
+    mode.textContent = currentMode;
+    output.textContent = `Opened ${path}`;
+    updateHighlight();
+  };
+  const save = () => {
+    if (!currentPath) {
+      currentPath = "/home/user/Projects/untitled.js";
+      pathLabel.textContent = currentPath;
+      tab.textContent = "untitled.js";
+    }
+    writeFile(currentPath, source.value);
+    dirty = false;
+    tab.textContent = currentPath.split("/").pop();
+    output.textContent = `Saved ${currentPath}\n${source.value.length} bytes`;
+    drawTree();
+  };
+  source.addEventListener("input", () => {
+    dirty = true;
+    if (currentPath) tab.textContent = `${currentPath.split("/").pop()} *`;
+    updateHighlight();
+  });
+  source.addEventListener("scroll", updateHighlight);
   $("[data-run-ide]", win).addEventListener("click", () => {
-    $("[data-ide-output]", win).textContent = "Run completed.";
+    output.textContent = `> web-run ${currentPath || "buffer"}\n${source.value.includes("console.log") ? "console.log output captured." : "No runtime output."}\nRun completed.`;
   });
   $("[data-test-ide]", win).addEventListener("click", () => {
-    $("[data-ide-output]", win).textContent = "Tests passed.";
+    const hasHtml = Boolean(getPath("/home/user/Projects/index.html"));
+    const hasJs = Boolean(getPath("/home/user/Projects/app.js"));
+    output.textContent = `> web-test\n${hasHtml ? "✓ index.html found" : "✕ index.html missing"}\n${hasJs ? "✓ app.js found" : "✕ app.js missing"}\n${dirty ? "⚠ unsaved changes" : "✓ working tree clean"}`;
+  });
+  $("[data-save-ide]", win).addEventListener("click", save);
+  $("[data-new-file-ide]", win).addEventListener("click", () => {
+    const requested = (newFileName.value || "untitled.js").trim();
+    const path = createProjectFile(requested);
+    drawTree();
+    openIdeFile(path);
+    newFileName.value = "";
+    showToast(`Created ${path}`);
+  });
+  newFileName.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") $("[data-new-file-ide]", win).click();
   });
   $("[data-new-project]", win).addEventListener("click", () => {
     createDirectory("/home/user/Projects");
-    createFile("/home/user/Projects/index.html", "<!doctype html>");
-    createFile("/home/user/Projects/styles.css", "body{}");
-    createFile("/home/user/Projects/app.js", "console.log('hello');");
+    writeFile("/home/user/Projects/index.html", "<!doctype html>\n<html>\n  <head><link rel=\"stylesheet\" href=\"styles.css\"></head>\n  <body><h1>Hello WebLinux</h1><script src=\"app.js\"></script></body>\n</html>");
+    writeFile("/home/user/Projects/styles.css", "body {\n  font-family: sans-serif;\n  padding: 24px;\n}");
+    writeFile("/home/user/Projects/app.js", "console.log('hello from WebLinux IDE');");
+    drawTree();
+    openIdeFile("/home/user/Projects/app.js");
     showToast("Starter project created");
   });
+  drawTree();
+  const firstFile = findFirstFile(getPath("/home/user/Projects"), "/home/user/Projects");
+  if (firstFile) openIdeFile(firstFile);
+  else updateHighlight();
+}
+
+function createProjectFile(name) {
+  const safeName = name.replace(/^\/+/, "") || "untitled.js";
+  const path = normalizePath(`/home/user/Projects/${safeName}`);
+  const parts = path.split("/").filter(Boolean);
+  const fileName = parts.pop();
+  let current = state.filesystem;
+  parts.forEach((part) => {
+    if (!current[part] || typeof current[part] !== "object") current[part] = {};
+    current = current[part];
+  });
+  current[fileName] = defaultFileContent(fileName);
+  saveState();
+  return path;
+}
+
+function defaultFileContent(fileName) {
+  const mode = detectMode(fileName);
+  if (mode === "JavaScript") return "console.log('new file');";
+  if (mode === "HTML") return "<!doctype html>\n<html>\n  <body></body>\n</html>";
+  if (mode === "CSS") return ":root {\n  color-scheme: light;\n}";
+  if (mode === "JSON") return "{\n  \"name\": \"new-file\"\n}";
+  if (mode === "Markdown") return "# New Note\n";
+  return "";
+}
+
+function renderIdeTree(node, path) {
+  if (!node || typeof node !== "object") return "";
+  return Object.keys(node).sort().map((key) => {
+    const childPath = joinPath(path, key);
+    const child = node[key];
+    if (typeof child === "object") return `<div class="ide-folder"><strong>▾ ${key}</strong>${renderIdeTree(child, childPath)}</div>`;
+    return `<button class="ide-file" data-ide-file="${childPath}" type="button"><span>${fileIcon(key)}</span>${key}</button>`;
+  }).join("") || `<div class="ide-empty">No project files</div>`;
+}
+
+function findFirstFile(node, path) {
+  if (!node || typeof node !== "object") return "";
+  for (const key of Object.keys(node).sort()) {
+    const childPath = joinPath(path, key);
+    if (typeof node[key] === "string") return childPath;
+    const nested = findFirstFile(node[key], childPath);
+    if (nested) return nested;
+  }
+  return "";
+}
+
+function detectMode(path) {
+  const ext = path.split(".").pop();
+  return ({ js: "JavaScript", css: "CSS", html: "HTML", json: "JSON", md: "Markdown" }[ext] || "plain text");
+}
+
+function fileIcon(name) {
+  const ext = name.split(".").pop();
+  return ({ js: "JS", css: "#", html: "<>", json: "{}", md: "MD" }[ext] || "TXT");
+}
+
+function highlightCode(code, mode) {
+  const escaped = escapeHtml(code);
+  if (mode === "JavaScript" || mode === "JSON") {
+    return escaped
+      .replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, '<span class="tok-string">$1</span>')
+      .replace(/\b(const|let|var|function|return|if|else|for|while|class|new|import|export|from|async|await|true|false|null)\b/g, '<span class="tok-keyword">$1</span>')
+      .replace(/\b(\d+(?:\.\d+)?)\b/g, '<span class="tok-number">$1</span>')
+      .replace(/(\/\/.*)$/gm, '<span class="tok-comment">$1</span>');
+  }
+  if (mode === "HTML") {
+    return escaped
+      .replace(/(&lt;\/?[\w-]+)/g, '<span class="tok-keyword">$1</span>')
+      .replace(/([\w-]+)=/g, '<span class="tok-attr">$1</span>=')
+      .replace(/("(?:\\.|[^"\\])*")/g, '<span class="tok-string">$1</span>');
+  }
+  if (mode === "CSS") {
+    return escaped
+      .replace(/([.#]?[\w-]+)(\s*\{)/g, '<span class="tok-keyword">$1</span>$2')
+      .replace(/([\w-]+)(\s*:)/g, '<span class="tok-attr">$1</span>$2')
+      .replace(/(#[0-9a-fA-F]{3,8}|\b\d+(?:px|rem|em|%|vh|vw)?\b)/g, '<span class="tok-number">$1</span>')
+      .replace(/(\/\*[\s\S]*?\*\/)/g, '<span class="tok-comment">$1</span>');
+  }
+  if (mode === "Markdown") {
+    return escaped
+      .replace(/^(#{1,6}\s.*)$/gm, '<span class="tok-keyword">$1</span>')
+      .replace(/(`[^`]+`)/g, '<span class="tok-string">$1</span>')
+      .replace(/^(-\s.*)$/gm, '<span class="tok-attr">$1</span>');
+  }
+  return escaped;
 }
 
 function renderGame() {
@@ -975,7 +1283,7 @@ function hydrateGeneric(win) {
 }
 
 function getVisibleApps() {
-  const core = apps.filter((app) => ["terminal", "files", "editor", "browser", "tasks", "notes", "settings", "monitor", "packages", "code"].includes(app.id));
+  const core = apps.filter((app) => CORE_APP_IDS.includes(app.id));
   return core;
 }
 
@@ -1104,8 +1412,43 @@ function slugify(value) {
   return value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+function normalizeBrowserUrl(value) {
+  const trimmed = value.trim() || "weblinux://home";
+  if (trimmed.startsWith("weblinux://") || trimmed.startsWith("file://") || trimmed.startsWith("http://") || trimmed.startsWith("https://")) return trimmed;
+  if (trimmed.includes(".") || trimmed.startsWith("localhost")) return `https://${trimmed}`;
+  return `weblinux://search?q=${encodeURIComponent(trimmed)}`;
+}
+
+function renderBrowserPage(url) {
+  if (url === "weblinux://home") {
+    return `<div class="browser-hero"><span class="browser-orb">WL</span><h1>WebLinux Browser</h1><p>Open local files, internal pages, or external sites. Some public sites block embedded previews; use Open for those.</p></div><div class="browser-shortcuts">${getVisibleApps().map((app) => `<button data-browser-url="weblinux://app/${app.id}" type="button">${glyphHtml(app)}<span>${app.name}</span></button>`).join("")}</div>`;
+  }
+  if (url.startsWith("weblinux://app/")) {
+    const appId = url.replace("weblinux://app/", "");
+    const app = getVisibleApps().find((item) => item.id === appId);
+    return `<div class="browser-doc">${app ? glyphHtml(app) : ""}<h1>${app?.name || "App"}</h1><p>${app?.category || "WebLinux"} application available on the desktop.</p><button class="action" onclick="openApp('${appId}')">Open ${app?.name || appId}</button></div>`;
+  }
+  if (url.startsWith("file://")) {
+    const path = url.replace("file://", "");
+    const value = getPath(path);
+    if (typeof value === "string") return `<pre class="file-preview">${escapeHtml(value)}</pre>`;
+    if (value && typeof value === "object") return `<div class="browser-doc"><h1>${path}</h1><p>Directory</p><ul>${Object.keys(value).map((key) => `<li>${key}</li>`).join("")}</ul></div>`;
+    return `<div class="browser-doc"><h1>File not found</h1><p>${path}</p></div>`;
+  }
+  if (url.startsWith("weblinux://search")) {
+    const q = new URL(url).searchParams.get("q") || "";
+    return `<div class="browser-doc"><h1>Search</h1><p>No external search engine is embedded. Try a full URL like <strong>https://example.com</strong>.</p><button data-browser-url="https://www.baidu.com/s?wd=${encodeURIComponent(q)}" class="action">Preview Baidu Search</button></div>`;
+  }
+  return `<div class="external-preview"><iframe src="${url}" title="External site preview"></iframe><div class="embed-note"><strong>External preview</strong><p>If this site blocks embedding, use the Open button in the toolbar.</p></div></div>`;
+}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#039;" }[char]));
+}
+
 function tickClock() {
-  $("#clockButton").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const label = $("#clockButton span:last-child");
+  if (label) label.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function showToast(message) {
